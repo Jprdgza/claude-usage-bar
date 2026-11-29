@@ -272,7 +272,9 @@ final class LoginItem: ObservableObject {
     /// After that the user's choice in Settings wins.
     func enableOnFirstLaunch() {
         let key = "loginItemConfigured"
-        guard !UserDefaults.standard.bool(forKey: key) else { refresh(); return }
+        // Only the installed .app: a bare dev build (`swift run`) would add a second login item.
+        guard Bundle.main.bundleURL.pathExtension == "app",
+              !UserDefaults.standard.bool(forKey: key) else { refresh(); return }
         UserDefaults.standard.set(true, forKey: key)
         set(true)
     }

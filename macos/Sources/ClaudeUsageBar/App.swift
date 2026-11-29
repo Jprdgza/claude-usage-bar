@@ -16,6 +16,15 @@ struct ClaudeUsageBarApp: App {
             ScreenshotRenderer.run(into: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
             exit(0)
         }
+        // One menu-bar item only: if a copy is already running (another login item, a second
+        // launch, a dev build), quit this one and let that one show Settings.
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let other = NSWorkspace.shared.runningApplications.first(where: {
+            $0.processIdentifier != me && $0.executableURL?.lastPathComponent == "ClaudeUsageBar"
+        }) {
+            other.activate()
+            exit(0)
+        }
     }
 
     var body: some Scene {
