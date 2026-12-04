@@ -146,7 +146,7 @@ public enum EfficiencyAnalyzer {
                 : "No Claude Code tokens found for this window."
         }
         guard let v else { return "Measured, but there aren't enough earlier windows yet to know your normal (needs \(minBaseline))." }
-        let pct = Int((abs(1 - v.ratio) * 100).rounded())
+        let pct = SafeInt.clamped((abs(1 - v.ratio) * 100).rounded())
         let peakText = "peak hours (\(peakHoursLocal(config)))"
         switch v.kind {
         case .normal:

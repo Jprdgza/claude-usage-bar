@@ -55,7 +55,8 @@ public enum JSON: Codable, Equatable, Sendable {
 
     public var string: String? { if case .string(let s) = self { return s }; return nil }
     public var number: Double? { if case .number(let n) = self { return n }; return nil }
-    public var int: Int? { number.map { Int($0) } }
+    /// nil for numbers that aren't finite or don't fit (`Int(1e300)` would crash).
+    public var int: Int? { number.flatMap(SafeInt.exact) }
     public var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
     public var array: [JSON]? { if case .array(let a) = self { return a }; return nil }
     public var arrayOrEmpty: [JSON] { array ?? [] }
@@ -96,5 +97,24 @@ public enum JSON: Codable, Equatable, Sendable {
         enc.outputFormatting = [.withoutEscapingSlashes]
         guard let d = try? enc.encode(self) else { return "" }
         return String(decoding: d, as: UTF8.self)
+    }
+}
+
+/// Double → Int without trapping. `Int(_: Double)` crashes on NaN, ±infinity and anything past
+/// Int.max (e.g. `1e300` in a JSON response or a config file).
+public enum SafeInt {
+    /// Largest magnitude accepted: well inside Int64 and exactly representable as a Double.
+    public static let limit = 9e15
+
+    /// nil unless finite and within ±`limit`.
+    public static func exact(_ d: Double) -> Int? {
+        guard d.isFinite, abs(d) <= limit else { return nil }
+        return Int(d)
+    }
+
+    /// Always an Int: NaN → 0, everything else clamped to ±`limit`.
+    public static func clamped(_ d: Double) -> Int {
+        guard !d.isNaN else { return 0 }
+        return Int(min(max(d, -limit), limit))
     }
 }

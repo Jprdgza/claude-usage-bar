@@ -1,10 +1,12 @@
 #!/bin/bash
-# Builds ClaudeUsageBar.app (release, ad-hoc signed) into macos/build/.
+# Builds ClaudeUsageBar.app (release, hardened runtime) into macos/build/.
 # Usage: scripts/bundle.sh [--install] [--universal] [--zip]
-#   --install    copy it to ~/Applications
+#   --install    copy it to ~/Applications (a dev build; put release builds in /Applications)
 #   --universal  Apple Silicon + Intel in one app (for downloads)
 #   --zip        also make build/ClaudeUsage-<version>.zip for a GitHub release
 # VERSION=x.y.z sets the version (default 0.2.0).
+# SIGN_IDENTITY=<name or SHA-1> signs with a stable identity (see scripts/codesign-args.sh); without
+# it the app is signed ad hoc and a warning is printed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -40,10 +42,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature: required to run on Apple Silicon. Keychain items are tied to the signature,
-# so after a rebuild macOS may ask once to allow access to the saved session.
-codesign --force --sign - --timestamp=none "$APP"
-codesign --verify --verbose=1 "$APP"
+# Hardened runtime, no entitlement exceptions. Keychain items are tied to the signature: with
+# SIGN_IDENTITY a rebuild keeps access; ad hoc, macOS asks again after each rebuild.
+source scripts/codesign-args.sh
+ARGS=(); while IFS= read -r line; do ARGS+=("$line"); done < <(codesign_args scripts/ClaudeUsageBar.entitlements)
+codesign "${ARGS[@]}" "$APP"
+codesign --verify --strict --verbose=1 "$APP"
 echo "Built $(pwd)/$APP"
 
 if [[ $ZIP -eq 1 ]]; then

@@ -59,7 +59,7 @@ public struct ConversationStats: Identifiable, Sendable, Equatable {
 
     /// The figure the UI shows as "Cost": weighted by the model's price.
     public func weightedNextCost(now: Date) -> Int {
-        Int((Double(isCached(now: now) ? nextCostCached : nextCostUncached) * weight).rounded())
+        SafeInt.clamped((Double(isCached(now: now) ? nextCostCached : nextCostUncached) * weight).rounded())
     }
 }
 
@@ -406,9 +406,9 @@ public enum ConversationAnalyzer {
             modelVersion: modelVersion,
             modelFamily: family(of: modelVersion, config: config),
             breakdown: b,
-            nextCostCached: Int(future.rounded()),
-            nextCostUncached: Int(uncached.rounded()),
-            outputSurcharge: Int(surcharge.rounded()),
+            nextCostCached: SafeInt.clamped(future.rounded()),
+            nextCostUncached: SafeInt.clamped(uncached.rounded()),
+            outputSurcharge: SafeInt.clamped(surcharge.rounded()),
             cachedUntil: boundary.cachedUntil,
             weight: weight(model: modelVersion, length: length, config: config),
             contextWindow: window, compactAt: compactAt,

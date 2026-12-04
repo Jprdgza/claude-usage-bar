@@ -207,6 +207,7 @@ struct ScheduleTab: View {
     @State private var projects: [CodeProject] = []
     @State private var projectPath = ""
     @State private var sessionId = "__new__"
+    @State private var permissionMode = "acceptEdits"
 
     private var project: CodeProject? { projects.first { $0.path == projectPath } }
 
@@ -358,7 +359,23 @@ struct ScheduleTab: View {
                 Text("New chat in this project").tag("__new__")
             }
             .frame(maxWidth: 420)
-            .help("Permissions: the same mode as this chat (\(CodeCommand.permissionMode(for: selectedSession, in: project))).")
+            .onChange(of: sessionId) { _, _ in permissionMode = CodeCommand.permissionMode(for: selectedSession, in: project) }
+            Picker("Permissions", selection: $permissionMode) {
+                ForEach(CodeCommand.safePermissionModes, id: \.self) { m in Text(Self.modeLabel(m)).tag(m) }
+            }
+            .frame(maxWidth: 420)
+            .help("The --permission-mode the scheduled run uses. Starts as this chat's mode; a new chat starts with Accept edits. Bypass permissions is never used.")
+        }
+    }
+
+    static func modeLabel(_ m: String) -> String {
+        switch m {
+        case "acceptEdits": return "Accept edits"
+        case "default": return "Ask (default)"
+        case "plan": return "Plan only"
+        case "dontAsk": return "Don't ask (deny unapproved)"
+        case "auto": return "Auto"
+        default: return m
         }
     }
 
@@ -369,6 +386,7 @@ struct ScheduleTab: View {
         projects = list
         if project == nil { projectPath = list.first?.path ?? "" }
         if sessionId == "__new__" || selectedSession == nil { sessionId = project?.sessions.first?.id ?? "__new__" }
+        permissionMode = CodeCommand.permissionMode(for: selectedSession, in: project)
     }
 
     private func loadChats() async {
@@ -389,7 +407,7 @@ struct ScheduleTab: View {
             let session = p.sessions.first { $0.id == sessionId }
             let target = ScheduledMessage.CodeTarget(projectPath: p.path, projectName: p.name, sessionId: session?.id,
                                                      sessionTitle: session?.title,
-                                                     permissionMode: CodeCommand.permissionMode(for: session, in: p),
+                                                     permissionMode: CodeCommand.safePermissionMode(permissionMode),
                                                      model: session?.model)
             scheduler.add(ScheduledMessage(conversationId: nil, conversationName: "\(p.name) · \(session?.title ?? "new session")",
                                            text: message, trigger: trigger, code: target))
@@ -419,6 +437,10 @@ struct JobRow: View {
             }
             Text(job.text).font(.caption).lineLimit(2).foregroundStyle(.secondary)
             if let d = job.detail { Text(d).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if job.state == .waiting, scheduler.needsConfirmation(job.id) {
+                Label("Not signed by this app: won't run until you confirm it with Send now.", systemImage: "exclamationmark.shield")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
             HStack {
                 if job.state == .waiting {
                     Button("Send now") { scheduler.sendNow(job.id) }
@@ -438,6 +460,9 @@ struct JobRow: View {
             .buttonStyle(.borderless).font(.caption)
         }
         .sheet(isPresented: $watching) { CodeLiveView(jobId: job.id, title: job.conversationName).environmentObject(scheduler) }
+        .sheet(isPresented: Binding(get: { scheduler.confirming?.id == job.id }, set: { if !$0 { scheduler.confirming = nil } })) {
+            ConfirmJobView(job: job).environmentObject(scheduler)
+        }
         .padding(8)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
     }
@@ -571,10 +596,10 @@ struct EfficiencyTab: View {
                 if s.mostlyPeak { Text("peak hours").font(.caption2).padding(.horizontal, 5).background(.orange.opacity(0.2), in: Capsule()) }
                 if bar.verdict?.kind == .tighter { Text("decreased limits?").font(.caption2).padding(.horizontal, 5).background(.red.opacity(0.2), in: Capsule()) }
                 Spacer()
-                Text("\(Int(bar.percentOfNormal.rounded()))% of normal").monospacedDigit()
+                Text("\(SafeInt.clamped(bar.percentOfNormal.rounded()))% of normal").monospacedDigit()
             }
             Text(EfficiencyAnalyzer.explain(s, verdict: bar.verdict, config: model.config)).font(.caption).fixedSize(horizontal: false, vertical: true)
-            Text("Claude Code: \(Fmt.compact(s.codeTokens)) tokens for \(Fmt.percent(s.attributedDelta)) of the 5-hour limit (\(Fmt.compact(Int(s.tokensPerPercent ?? 0))) tokens per 1%). \(Int((s.codeFraction * 100).rounded()))% of this window's usage was Claude Code; \(Int((s.peakFraction * 100).rounded()))% happened in peak hours.")
+            Text("Claude Code: \(Fmt.compact(s.codeTokens)) tokens for \(Fmt.percent(s.attributedDelta)) of the 5-hour limit (\(Fmt.compact(SafeInt.clamped(s.tokensPerPercent ?? 0))) tokens per 1%). \(SafeInt.clamped((s.codeFraction * 100).rounded()))% of this window's usage was Claude Code; \(SafeInt.clamped((s.peakFraction * 100).rounded()))% happened in peak hours.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(8).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
@@ -637,5 +662,45 @@ struct CodeLiveView: View {
     }
     private func color(_ k: CodeLiveLine.Kind) -> Color {
         switch k { case .text: return .primary; case .tool: return .secondary; case .error: return .orange; case .info: return .blue }
+    }
+}
+
+/// Shown before sending a job this app didn't sign (restored from a backup, edited on disk, or from
+/// an older version): what it would do, so nothing runs that the user didn't see.
+struct ConfirmJobView: View {
+    @EnvironmentObject var scheduler: Scheduler
+    let job: ScheduledMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Check this before it runs", systemImage: "exclamationmark.shield").font(.headline)
+            Text("This message isn't signed by this app (it was restored, edited outside the app, or queued by an older version).")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+                if let c = job.code {
+                    GridRow { Text("Runs").foregroundStyle(.secondary); Text("Claude Code (claude)") }
+                    GridRow { Text("Folder").foregroundStyle(.secondary); Text(c.projectPath).textSelection(.enabled) }
+                    GridRow { Text("Chat").foregroundStyle(.secondary); Text(c.sessionId.map { "\(c.sessionTitle ?? "Chat") (\($0))" } ?? "New chat") }
+                    GridRow { Text("Permissions").foregroundStyle(.secondary); Text(CodeCommand.safePermissionMode(c.permissionMode)) }
+                } else {
+                    GridRow { Text("Sends to").foregroundStyle(.secondary); Text(job.targetConversation.map { "claude.ai chat \($0)" } ?? "A new claude.ai chat") }
+                }
+            }
+            .font(.callout)
+            Text("Message (first lines)").font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                Text(job.text.split(separator: "\n", omittingEmptySubsequences: false).prefix(8).joined(separator: "\n"))
+                    .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 160)
+            HStack {
+                Spacer()
+                Button("Cancel") { scheduler.confirming = nil }.keyboardShortcut(.cancelAction)
+                Button("Send it") { scheduler.confirmAndSend(job.id) }
+            }
+        }
+        .padding(16)
+        .frame(width: 440)
     }
 }

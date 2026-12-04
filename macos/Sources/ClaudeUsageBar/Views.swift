@@ -101,6 +101,10 @@ struct PopoverView: View {
         TimelineView(.periodic(from: .now, by: 30)) { tl in
             VStack(alignment: .leading, spacing: 12) {
                 header(now: tl.date)
+                if let w = model.integrityWarning {
+                    Label(w, systemImage: "exclamationmark.shield.fill").font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 switch model.status {
                 case .loggedOut:
                     notice("Not logged in.", action: "Log in") { WindowManager.shared.showLogin(model: model) }
@@ -209,7 +213,7 @@ struct PopoverView: View {
                 }
                 if let (s, v) = model.currentEfficiency, let v, v.kind == .tighter {
                     Button { open("efficiency") } label: {
-                        Label("Limits look tighter than usual: about \(Int(((1 - v.ratio) * 100).rounded()))% less work per 1%\(s.mostlyPeak && !v.comparedWithPeak ? " (mostly peak hours)" : "").",
+                        Label("Limits look tighter than usual: about \(SafeInt.clamped(((1 - v.ratio) * 100).rounded()))% less work per 1%\(s.mostlyPeak && !v.comparedWithPeak ? " (mostly peak hours)" : "").",
                               systemImage: "chart.line.downtrend.xyaxis").foregroundStyle(.red)
                     }
                     .buttonStyle(.plain)
@@ -299,7 +303,7 @@ struct PopoverView: View {
             Button("Efficiency") { open("efficiency") }
             Button("Schedule") { open("schedule") }.help("Queue a message to send after a limit resets or at a set time.")
             Spacer()
-            Button("claude.ai") { NSWorkspace.shared.open(URL(string: model.config.baseURL)!) }.help("Open claude.ai in your browser.")
+            Button("claude.ai") { NSWorkspace.shared.open(URL(string: "https://claude.ai")!) }.help("Open claude.ai in your browser.")
             Button("Quit") { NSApp.terminate(nil) }
         }
         .buttonStyle(.borderless)
@@ -491,7 +495,7 @@ struct ChatRow: View {
     private func costHelp(cost: Int, cached: Bool) -> String {
         "Estimated cost of the next message, in input-token equivalents weighted by model price (×\(String(format: "%g", stats.weight))). Includes the reply's output at ×\(String(format: "%g", config.tokens.outputMultiplier)).\n" +
         (cached ? "Green: the cache is warm, so the cached prefix is treated as free." : "The cache is cold, so the whole context is priced.") +
-        "\nUncached this would be ≈ \(Fmt.compact(Int(Double(stats.nextCostUncached) * stats.weight)))."
+        "\nUncached this would be ≈ \(Fmt.compact(SafeInt.clamped(Double(stats.nextCostUncached) * stats.weight)))."
     }
 
     private func windowName(_ id: String) -> String {
@@ -536,6 +540,8 @@ struct SettingsView: View {
             Section("Scheduled messages") {
                 Toggle("Keep the Mac awake while a scheduled message is waiting", isOn: $settings.keepAwakeForScheduled)
                     .onChange(of: settings.keepAwakeForScheduled) { _, _ in model.scheduler.settingsChanged() }
+                Toggle("Show the chat name and reply in notifications", isOn: $settings.notificationPreviews)
+                    .help("Off: scheduled-message notifications say only that it finished or failed. On: they include the chat name and the start of the reply or error, which macOS may show on the lock screen.")
                 Toggle("Keep the claude command as new as the Claude app's", isOn: $settings.updateClaudeCLI)
                     .help("When the app starts, runs `claude update` if your claude command is older than the Claude app's copy of Claude Code. Scheduled messages always use the newer of the two.")
                 Picker("Show Claude Code runs", selection: $settings.codeRunDisplay) {
@@ -610,7 +616,12 @@ struct SettingsView: View {
                     }
                     .help("Writes the raw /usage JSON (percentages and reset times only) to a file, to use as a test fixture.")
                     Button("Open config folder") { NSWorkspace.shared.open(AppPaths.support) }
-                        .help("endpoints.default.json is the built-in config. Copy it to endpoints.json and edit it to override paths or constants; restart the app.")
+                        .help("endpoints.default.json is the built-in config. Copy it to endpoints.json and edit it to override /api/ paths or estimation constants; restart the app. Hosts, cookies and keys can't be changed there.")
+                }
+                if let hash = model.configOverrideSHA256 {
+                    Label("Using a custom endpoints.json (sha256 \(hash.prefix(16))…)", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                        .help("sha256 \(hash)")
                 }
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -737,7 +748,7 @@ struct BackupSection: View {
             }
             Toggle("Back up automatically once a day", isOn: $backup.automatic)
             Toggle("Include queued messages (their text)", isOn: $backup.includeQueue)
-            Text("Backs up usage history, efficiency, settings\(backup.includeQueue ? ", the message queue" : "") and any endpoints.json. Never your claude.ai login or API key (those stay in the Keychain). Keeps the last \(Backup.keepSnapshots) days. Restoring merges with what's here and never re-sends queued messages.")
+            Text("Backs up usage history, efficiency, settings\(backup.includeQueue ? ", the message queue" : ""). Never your claude.ai login or API key (those stay in the Keychain). Keeps the last \(Backup.keepSnapshots) days. Restoring merges with what's here and never re-sends queued messages.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let s = backup.status { Text(s).font(.caption) }
             else if let last = backup.lastBackup { Text("Last backup: \(Fmt.clock(last))").font(.caption).foregroundStyle(.secondary) }

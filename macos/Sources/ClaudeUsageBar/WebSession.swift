@@ -22,7 +22,7 @@ import UsageCore
 
     func setSessionCookie(_ sessionKey: String) async {
         let props: [HTTPCookiePropertyKey: Any] = [
-            .name: config.cookies.session, .value: sessionKey, .domain: ".\(config.cookies.domain)", .path: "/",
+            .name: Pinned.sessionCookie, .value: sessionKey, .domain: ".\(Pinned.cookieDomain)", .path: "/",
             .secure: "TRUE", .expires: Date().addingTimeInterval(30 * 86400),
         ]
         if let c = HTTPCookie(properties: props) { await dataStore.httpCookieStore.setCookie(c) }
@@ -55,8 +55,10 @@ import UsageCore
 
     func makeLoginWebView() -> WKWebView {
         let v = WKWebView(frame: .init(x: 0, y: 0, width: 480, height: 700), configuration: makeConfiguration())
-        if #available(macOS 13.3, *) { v.isInspectable = true } // right-click → Inspect Element, for debugging logins
-        if let url = config.url(config.endpoints.login) { v.load(URLRequest(url: url)) }
+        #if DEBUG
+        if #available(macOS 13.3, *) { v.isInspectable = true } // right-click → Inspect Element, for debugging logins (debug builds only)
+        #endif
+        if let url = config.url(Pinned.loginPath) { v.load(URLRequest(url: url)) }
         return v
     }
 
@@ -64,8 +66,8 @@ import UsageCore
 
     private func ensureFetchView() async throws {
         if fetchReady, fetchView != nil { return }
-        guard let origin = config.url(config.webTransportOriginPath) else { throw ClaudeAPIError.badURL("origin") }
-        try NetworkPolicy(allowedHosts: config.allowedHosts).check(origin)
+        guard let origin = config.url(Pinned.webTransportOriginPath) else { throw ClaudeAPIError.badURL("origin") }
+        try NetworkPolicy.pinned.check(origin)
         let v = WKWebView(frame: .zero, configuration: makeConfiguration())
         v.navigationDelegate = self
         fetchView = v
@@ -77,13 +79,13 @@ import UsageCore
 
     func fetch(_ request: URLRequest) async throws -> HTTPResponse {
         guard let url = request.url else { throw ClaudeAPIError.badURL("nil") }
-        try NetworkPolicy(allowedHosts: config.allowedHosts).check(url)
+        try NetworkPolicy.pinned.check(url)
         try await ensureFetchView()
         // Same request inside a claude.ai page; the browser adds the cookies itself.
         var headers = request.allHTTPHeaderFields ?? [:]
         headers.removeValue(forKey: "Cookie")
         let js = """
-        const init = { method, credentials: 'include', headers };
+        const init = { method, credentials: 'include', headers, redirect: 'error' };
         if (body) init.body = body;
         const r = await fetch(url, init);
         const buf = new Uint8Array(await r.arrayBuffer());
@@ -106,7 +108,7 @@ import UsageCore
         // The hidden view may only ever be on an allowed host (Cloudflare's challenge runs on claude.ai).
         guard let url = navigationAction.request.url else { return .cancel }
         if url.scheme == "about" { return .allow }
-        return (try? NetworkPolicy(allowedHosts: config.allowedHosts).check(url)) != nil ? .allow : .cancel
+        return (try? NetworkPolicy.pinned.check(url)) != nil ? .allow : .cancel
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

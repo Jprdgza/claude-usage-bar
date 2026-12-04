@@ -1,3 +1,4 @@
+import CryptoKit
 import ServiceManagement
 import Foundation
 import Security
@@ -7,34 +8,72 @@ import UsageCore
 /// Secrets live only here: the claude.ai `sessionKey` and the optional Anthropic API key.
 enum Keychain {
     static let service = "local.claude-usage-bar"
-    enum Account: String { case sessionKey, anthropicAPIKey }
+
+    /// This app's own signature, checked once before any secret is read (F4). If the bundle was
+    /// modified after signing, no Keychain item is read or written.
+    static let selfCheck: CodeSigning.Result = {
+        let main = Bundle.main
+        let url = main.bundleURL.pathExtension == "app" ? main.bundleURL : (main.executableURL ?? main.bundleURL)
+        return CodeSigning.check(url)
+    }()
+    static var selfTrusted: Bool { selfCheck.valid }
+    enum Account: String { case sessionKey, anthropicAPIKey, queueKey }
+
+    /// The key that signs scheduled.json (F3): 32 random bytes, made on first use.
+    static func queueKey() -> SymmetricKey? {
+        guard selfTrusted else { return nil }
+        if let b64 = get(.queueKey), let d = Data(base64Encoded: b64), d.count == 32 { return SymmetricKey(data: d) }
+        let key = QueueIntegrity.newKey()
+        let b64 = key.withUnsafeBytes { Data($0) }.base64EncodedString()
+        return set(b64, for: .queueKey) ? key : nil
+    }
+
+    /// The data protection keychain (where "this device only" is enforced) needs a Team ID
+    /// signature with an application identifier. Probed once with a throwaway item; without it the
+    /// app uses the legacy file keychain.
+    static let dataProtection: Bool = {
+        guard selfTrusted, selfCheck.teamID != nil else { return false }
+        let probe = KeychainQuery(service: service, dataProtection: true)
+        SecItemDelete(probe.delete("probe") as CFDictionary)
+        let ok = SecItemAdd(probe.add("probe", value: Data("1".utf8)) as CFDictionary, nil) == errSecSuccess
+        SecItemDelete(probe.delete("probe") as CFDictionary)
+        return ok
+    }()
+    static var query: KeychainQuery { KeychainQuery(service: service, dataProtection: dataProtection) }
+    private static let legacy = KeychainQuery(service: service, dataProtection: false)
+
+    private static func read(_ q: KeychainQuery, _ account: Account) -> String? {
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q.get(account.rawValue) as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
 
     static func get(_ account: Account) -> String? {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: account.rawValue, kSecReturnData as String: true,
-                                kSecMatchLimit as String: kSecMatchLimitOne]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
+        guard selfTrusted else { return nil }
+        if let v = read(query, account) { return v }
+        // One-time move from the file keychain once the data protection keychain is available.
+        guard dataProtection, let old = read(legacy, account) else { return nil }
+        if SecItemAdd(query.add(account.rawValue, value: Data(old.utf8)) as CFDictionary, nil) == errSecSuccess {
+            SecItemDelete(legacy.delete(account.rawValue) as CFDictionary)
+        }
+        return old
     }
 
     @discardableResult
     static func set(_ value: String, for account: Account) -> Bool {
+        guard selfTrusted else { return false }
         delete(account)
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: account.rawValue, kSecValueData as String: Data(value.utf8),
-                                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+        return SecItemAdd(query.add(account.rawValue, value: Data(value.utf8)) as CFDictionary, nil) == errSecSuccess
     }
 
     static func delete(_ account: Account) {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: account.rawValue]
-        SecItemDelete(q as CFDictionary)
+        SecItemDelete(query.delete(account.rawValue) as CFDictionary)
+        if dataProtection { SecItemDelete(legacy.delete(account.rawValue) as CFDictionary) }
     }
 }
 
-/// In-memory ring buffer shown in Settings → Debug log. Never receives secrets or message text.
+/// In-memory ring buffer shown in Settings → Debug log. Never receives secrets or message text:
+/// anything about a scheduled message goes through `LogFormat` (ids, project names, lengths).
 @MainActor final class DebugLog: ObservableObject {
     static let shared = DebugLog()
     @Published private(set) var lines: [String] = []
@@ -93,6 +132,8 @@ enum Keychain {
     /// "terminal" (a Terminal window running Claude Code) or "app" (headless; watch it in the Schedule tab).
     @Published var updateClaudeCLI: Bool { didSet { d.set(updateClaudeCLI, forKey: "updateClaudeCLI") } }
     @Published var codeRunDisplay: String { didSet { d.set(codeRunDisplay, forKey: "codeRunDisplay") } }
+    /// Show the chat name and the start of the reply in scheduled-message notifications (off: generic text).
+    @Published var notificationPreviews: Bool { didSet { d.set(notificationPreviews, forKey: "notificationPreviews") } }
 
     init(defaults: UserDefaults = .standard) {
         d = defaults
@@ -101,7 +142,7 @@ enum Keychain {
                               "checkDesktopUpdates": true, "keepAwakeForScheduled": true, "globalShortcut": true,
                               "showClaudeCode": true, "awakeWhileClaudeWorks": true, "lidClosedWhileClaudeWorks": false,
                               "lidOnlyOnPower": false, "lidBatteryFloor": 25, "lidMaxHours": 8,
-                              "codeRunDisplay": "desktop", "updateClaudeCLI": true])
+                              "codeRunDisplay": "desktop", "updateClaudeCLI": true, "notificationPreviews": false])
         refreshSeconds = max(60, d.integer(forKey: "refreshSeconds"))
         thresholdsText = d.string(forKey: "thresholds") ?? "80, 95"
         recentChats = d.integer(forKey: "recentChats")
@@ -112,6 +153,7 @@ enum Keychain {
         checkDesktopUpdates = d.bool(forKey: "checkDesktopUpdates")
         keepAwakeForScheduled = d.bool(forKey: "keepAwakeForScheduled")
         updateClaudeCLI = d.bool(forKey: "updateClaudeCLI")
+        notificationPreviews = d.bool(forKey: "notificationPreviews")
         globalShortcut = d.bool(forKey: "globalShortcut")
         showClaudeCode = d.bool(forKey: "showClaudeCode")
         awakeWhileClaudeWorks = d.bool(forKey: "awakeWhileClaudeWorks")
@@ -129,7 +171,8 @@ enum Keychain {
          "resetOnlyAfterWarning": resetOnlyAfterWarning, "checkDesktopUpdates": checkDesktopUpdates,
          "keepAwakeForScheduled": keepAwakeForScheduled, "globalShortcut": globalShortcut, "showClaudeCode": showClaudeCode,
          "awakeWhileClaudeWorks": awakeWhileClaudeWorks, "lidOnlyOnPower": lidOnlyOnPower,
-         "lidBatteryFloor": lidBatteryFloor, "lidMaxHours": lidMaxHours, "codeRunDisplay": codeRunDisplay]
+         "lidBatteryFloor": lidBatteryFloor, "lidMaxHours": lidMaxHours, "codeRunDisplay": codeRunDisplay,
+         "notificationPreviews": notificationPreviews]
     }
 
     /// Applies a backed-up settings dictionary; unknown or wrongly typed values are ignored.
@@ -151,6 +194,7 @@ enum Keychain {
         if let v = d["lidBatteryFloor"] as? Int { lidBatteryFloor = min(80, max(5, v)) }
         if let v = d["lidMaxHours"] as? Int { lidMaxHours = min(24, max(1, v)) }
         if let v = d["codeRunDisplay"] as? String, ["app", "terminal", "desktop"].contains(v) { codeRunDisplay = v }
+        if let v = d["notificationPreviews"] as? Bool { notificationPreviews = v }
     }
 
     /// "80, 95" -> [80, 95]; invalid entries dropped, clamped to 1…100.

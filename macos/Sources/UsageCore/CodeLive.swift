@@ -160,13 +160,23 @@ public enum SessionTurn: Equatable, Sendable {
 // MARK: Launching
 
 extension CodeCommand {
-    /// Modes `claude --permission-mode` accepts.
+    /// Modes `claude --permission-mode` accepts (what a chat's log may record).
     public static let permissionModes: Set<String> = ["default", "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"]
 
-    /// The mode a scheduled message runs with: the chat's own, else the project's most recent chat's,
-    /// else "acceptEdits" (a scheduled task usually needs to edit files, and nobody is there to approve).
+    /// Modes a scheduled run may use, in the order the Schedule form lists them. Never
+    /// `bypassPermissions`: nobody is there to watch a scheduled run.
+    public static let safePermissionModes = ["acceptEdits", "default", "plan", "dontAsk", "auto"]
+
+    /// The mode a scheduled run actually uses: `mode` if it's a safe one, else "acceptEdits".
+    public static func safePermissionMode(_ mode: String?) -> String {
+        guard let mode, safePermissionModes.contains(mode) else { return "acceptEdits" }
+        return mode
+    }
+
+    /// The mode the Schedule form starts with: the chat's own (made safe), or "acceptEdits" for a new
+    /// chat (a scheduled task usually needs to edit files, and nobody is there to approve).
     public static func permissionMode(for session: CodeSession?, in project: CodeProject?) -> String {
-        session?.permissionMode ?? project?.sessions.lazy.compactMap(\.permissionMode).first ?? "acceptEdits"
+        safePermissionMode(session?.permissionMode)
     }
 
     /// Which session a run writes to.
@@ -187,7 +197,7 @@ extension CodeCommand {
 
     /// Headless run that reports progress as it goes (one JSON event per line).
     public static func streamArguments(target: ScheduledMessage.CodeTarget, session: SessionMode) -> [String] {
-        ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", target.permissionMode] + target.modelArguments + session.arguments
+        ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", safePermissionMode(target.permissionMode)] + target.modelArguments + session.arguments
     }
 
     /// True if the Claude desktop app has this session open: it runs its own `claude` for each open
@@ -201,13 +211,21 @@ extension CodeCommand {
 
     /// Sent instead of the original message when a run that already started is resumed after a
     /// limit reset, so the full instructions aren't pasted into the conversation again.
-    public static let continuePrompt = "The usage limit has reset. Continue where you left off with the task from my scheduled message, without asking me anything first."
+    public static let continuePrompt = "The usage limit has reset. Continue where you left off with the task from my scheduled message."
 
     /// Removes variables a Claude Code process passes to its children. If this app was started from
     /// inside a Claude Code session, they would make the scheduled run think it's a sub-session (it
     /// then doesn't save its transcript) or point it at another session's endpoints.
     public static func cleanEnvironment(_ env: [String: String]) -> [String: String] {
         env.filter { k, _ in !(k.hasPrefix("CLAUDE") || k == "ANTHROPIC_BASE_URL") }
+    }
+
+    /// A window title safe to print inside an OSC sequence: no C0/C1 control characters or DEL (a
+    /// title can come from chat content, and ESC/BEL would end the sequence and inject others), at
+    /// most 80 characters.
+    public static func terminalTitle(_ s: String) -> String {
+        let kept = s.unicodeScalars.filter { c in !(c.value < 0x20 || (0x7F...0x9F).contains(c.value)) }
+        return String(String.UnicodeScalarView(kept).prefix(80))
     }
 
     /// Single-quotes a value for zsh/sh: nothing inside is interpreted.
@@ -224,12 +242,12 @@ extension CodeCommand {
         # Scheduled by Claude Usage. Safe to close this window once Claude Code has finished.
         for v in ${(k)parameters[(I)CLAUDE*]}; do unset $v; done
         unset ANTHROPIC_BASE_URL
-        printf '\\e]0;%s\\a' \(q(title))
+        printf '\\e]0;%s\\a' \(q(terminalTitle(title)))
         cd -- \(q(target.projectPath)) || { echo "Project folder not found."; exit 1; }
         echo $$ > \(q(pidFile))
         prompt="$(cat -- \(q(messageFile)))"
         rm -f -- \(q(messageFile))
-        exec \(q(claude)) --permission-mode \(q(target.permissionMode)) \((target.modelArguments + session.arguments).map(q).joined(separator: " ")) -- "$prompt"
+        exec \(q(claude)) --permission-mode \(q(safePermissionMode(target.permissionMode))) \((target.modelArguments + session.arguments).map(q).joined(separator: " ")) -- "$prompt"
 
         """
     }
@@ -244,7 +262,7 @@ extension CodeCommand {
               let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
               let numR = Range(m.range(at: 1), in: s), let n = Double(s[numR].replacingOccurrences(of: ",", with: "")) else { return nil }
         let unit = Range(m.range(at: 2), in: s).map { s[$0].lowercased() } ?? ""
-        return Int(n * (unit == "m" ? 1_000_000 : unit == "k" ? 1_000 : 1))
+        return SafeInt.exact(n * (unit == "m" ? 1_000_000 : unit == "k" ? 1_000 : 1))
     }
 
     public enum Preflight: Equatable, Sendable {

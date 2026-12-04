@@ -101,7 +101,7 @@ import UsageCore
     }
 
     func post(id: String, title: String, body: String) {
-        guard available else { log.add("(notification) \(title): \(body)"); return }
+        guard available else { log.add("(notification not shown) \(title)"); return }
         let content = UNMutableNotificationContent()
         content.title = title; content.body = body; content.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))

@@ -6,6 +6,10 @@ import UsageCore
     enum Status: Equatable { case loggedOut, loading, ok, error(String), sessionExpired }
 
     let config: AppConfig
+    /// SHA-256 of endpoints.json when a custom one is in use (shown in Settings).
+    let configOverrideSHA256: String?
+    /// Set when this app's own code signature doesn't verify: secrets are then not read (F4).
+    let integrityWarning: String?
     let settings: SettingsStore
     let log = DebugLog.shared
     let web: WebSession
@@ -50,6 +54,9 @@ import UsageCore
         settings = demo ? SettingsStore(defaults: UserDefaults(suiteName: "ClaudeUsageBar.demo")!) : SettingsStore()
         let loaded = ConfigLoader.load(overrideURL: demo ? nil : AppPaths.configOverride)
         config = loaded.config
+        configOverrideSHA256 = loaded.overrideSHA256
+        integrityWarning = demo || Keychain.selfTrusted ? nil
+            : "This app's code signature doesn't verify (\(Keychain.selfCheck.problem ?? "unknown")), so it won't read your saved login or API key. Reinstall it from a build you trust."
         web = WebSession(config: loaded.config, log: DebugLog.shared)
         notifier = Notifier(log: DebugLog.shared)
         transport = HybridTransport(web: web) { [weak self] in
@@ -61,6 +68,9 @@ import UsageCore
         if demo { status = .ok; return }
         hasAPIKey = Keychain.get(.anthropicAPIKey) != nil
         if let problem = loaded.problem { log.add(problem) }
+        if let w = integrityWarning { log.add(w) }
+        else if !demo { log.add("Code signature OK (hardened runtime: \(Keychain.selfCheck.hardenedRuntime ? "yes" : "no"), team: \(Keychain.selfCheck.teamID ?? "none, ad hoc"), keychain: \(Keychain.dataProtection ? "data protection" : "file"))") }
+        if let hash = loaded.overrideSHA256 { log.add("Using a custom endpoints.json (sha256 \(hash))") }
         writeDefaultConfigCopy()
         loadHistory()
         efficiency = EfficiencyAnalyzer.parse((try? String(contentsOf: efficiencyFile, encoding: .utf8)) ?? "")
@@ -176,7 +186,7 @@ import UsageCore
                 } catch let e as ClaudeAPIError where e.isAuthFailure {
                     throw e
                 } catch {
-                    log.add("Bootstrap failed (\(error)); assuming default flags")
+                    log.add("Bootstrap failed (\(LogFormat.error(error))); assuming default flags")
                     if account == nil { account = AccountInfo(orgId: org, orgName: nil, tier: .free, flags: FeatureFlags()) }
                 }
             }
@@ -213,14 +223,14 @@ import UsageCore
             await refreshChats(client: client, org: org)
         } catch let e as ClaudeAPIError where e.isAuthFailure {
             status = .sessionExpired
-            log.add("Session rejected (\(e)); log in again")
+            log.add("Session rejected (\(LogFormat.error(e))); log in again")
             notifier.cancelAll()
         } catch {
             failures += 1
             let backoff = min(settings.refreshInterval * pow(2, Double(failures)), 15 * 60)
             nextDue = Date().addingTimeInterval(backoff)
             status = .error("\(error)")
-            log.add("Refresh failed (\(failures)×): \(error). Next try in \(Int(backoff))s")
+            log.add("Refresh failed (\(failures)×): \(LogFormat.error(error)). Next try in \(Int(backoff))s")
         }
     }
 
@@ -271,7 +281,7 @@ import UsageCore
                 result.append(stats)
             } catch {
                 failed += 1
-                log.add("Chat \(summary.id.prefix(8)) failed: \(error)")
+                log.add("Chat \(summary.id.prefix(8)) failed: \(LogFormat.error(error))")
             }
         }
         if result.map(\.id) != chats.map(\.id) || result != chats {
@@ -503,7 +513,7 @@ import UsageCore
     func recentConversations(limit: Int = 30) async -> [ConversationSummary] {
         guard let (client, org) = sendingContext() else { return [] }
         do { return ConversationListDecoder.decode(try await client.conversations(org: org, limit: limit)) }
-        catch { log.add("Couldn't list chats for scheduling: \(error)"); return [] }
+        catch { log.add("Couldn't list chats for scheduling: \(LogFormat.error(error))"); return [] }
     }
 
     /// After a restore: re-read history and efficiency from disk.

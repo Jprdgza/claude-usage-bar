@@ -35,6 +35,9 @@ public struct ScheduledMessage: Codable, Identifiable, Sendable, Equatable {
     /// Set after a Claude Code run hit the usage limit: the next try asks it to continue instead of
     /// pasting the whole message into the conversation again.
     public var continueOnRetry: Bool?
+    /// HMAC-SHA256 (base64) of this job's canonical JSON, made with a key only this app holds (in
+    /// the Keychain). A job without a valid one never runs on its own (`QueueIntegrity`).
+    public var mac: String?
 
     public struct CodeTarget: Codable, Sendable, Equatable {
         public var projectPath: String
@@ -106,20 +109,42 @@ public enum CodeCommand {
         return false
     }
 
+    /// Anthropic's Apple Team ID (from `codesign -dv /Applications/Claude.app` and the bundled
+    /// `claude.app`: "Developer ID Application: Anthropic PBC (Q6L2SF6YDW)").
+    public static let anthropicTeamID = "Q6L2SF6YDW"
+
+    /// A Developer ID signature by Anthropic, as Claude Code's own designated requirement states it.
+    public static let claudeCodeRequirement =
+        "identifier \"com.anthropic.claude-code\" and anchor apple generic and certificate leaf[subject.OU] = \"\(anthropicTeamID)\""
+
+    /// Checks a `claude.app` bundle's signature against `claudeCodeRequirement`.
+    public static func isAnthropicSigned(bundle: String) -> Bool {
+        CodeSigning.check(URL(fileURLWithPath: bundle), requirement: claudeCodeRequirement).valid
+    }
+
     /// The Claude desktop app keeps its own copy of Claude Code, one folder per version:
     /// …/Application Support/Claude/claude-code/<version>/<build>/claude.app/Contents/MacOS/claude.
-    /// Returns the newest one (only read and run, never changed).
-    public static func appBundledClaude(home: String = NSHomeDirectory()) -> (path: String, version: [Int])? {
+    /// Returns the newest one whose signature verifies as Anthropic's (`verify`), with the version
+    /// from the bundle's Info.plist (covered by the signature, unlike the folder name). Only read and
+    /// run, never changed. nil → the caller uses the `claude` on PATH.
+    public static func appBundledClaude(home: String = NSHomeDirectory(),
+                                        verify: (String) -> Bool = CodeCommand.isAnthropicSigned(bundle:)) -> (path: String, version: [Int])? {
         let root = home + "/Library/Application Support/Claude/claude-code"
         let fm = FileManager.default
-        var best: (String, [Int])?
+        var found: [(bundle: String, exe: String, version: [Int])] = []
         for v in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
-            guard let ver = version(fromOutput: v) else { continue }
             for build in (try? fm.contentsOfDirectory(atPath: root + "/" + v)) ?? [] {
-                let exe = "\(root)/\(v)/\(build)/claude.app/Contents/MacOS/claude"
-                if fm.isExecutableFile(atPath: exe), best.map({ isNewer(ver, than: $0.1) }) ?? true { best = (exe, ver) }
+                let bundle = "\(root)/\(v)/\(build)/claude.app"
+                let exe = bundle + "/Contents/MacOS/claude"
+                guard fm.isExecutableFile(atPath: exe),
+                      let plist = NSDictionary(contentsOfFile: bundle + "/Contents/Info.plist"),
+                      let short = plist["CFBundleShortVersionString"] as? String,
+                      let ver = version(fromOutput: short) else { continue }
+                found.append((bundle, exe, ver))
             }
         }
-        return best.map { (path: $0.0, version: $0.1) }
+        // Newest first; the first one that verifies wins (an unsigned "999.0.0" is skipped).
+        found.sort { isNewer($0.version, than: $1.version) }
+        return found.first { verify($0.bundle) }.map { ($0.exe, $0.version) }
     }
 }

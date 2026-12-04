@@ -27,7 +27,7 @@ public struct LocalTokenEstimator: TokenCounting, Sendable {
 
     public func estimate(_ text: String) -> Int {
         guard !text.isEmpty else { return 0 }
-        return Int((Double(baseTokens(text)) * multiplier).rounded())
+        return SafeInt.clamped((Double(baseTokens(text)) * multiplier).rounded())
     }
 
     /// o200k-like token count before the multiplier.
@@ -91,7 +91,7 @@ public struct EstimatedFileCounter: FileTokenCounting, Sendable {
         case "image":
             let w = file["preview_asset"]["image_width"].number ?? 0
             let h = file["preview_asset"]["image_height"].number ?? 0
-            return min(t.imageTokensMax, Int((w * h / t.imageTokensPerPixelDivisor).rounded(.up)))
+            return min(t.imageTokensMax, SafeInt.clamped((w * h / t.imageTokensPerPixelDivisor).rounded(.up)))
         case "document":
             if let tc = file["document_asset"]["token_count"].int { return tc }
             return t.documentTokensPerPage * (file["document_asset"]["page_count"].int ?? 0)

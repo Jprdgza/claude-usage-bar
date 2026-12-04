@@ -138,12 +138,6 @@ import UsageCore
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             model.settings.apply(dict); restored.append("settings")
         }
-        // Endpoint override: only if there isn't one here already (takes effect after a restart).
-        let override = support.appendingPathComponent("endpoints.json")
-        if !FileManager.default.fileExists(atPath: override.path),
-           let data = try? Data(contentsOf: dir.appendingPathComponent("endpoints.json")) {
-            try? data.write(to: override, options: .atomic); restored.append("endpoints.json (after restart)")
-        }
         model.reloadFromDisk()
         status = restored.isEmpty ? "Nothing to restore in that folder." : "Restored: \(restored.joined(separator: ", "))."
         log.add("Restored from backup \(dir.lastPathComponent): \(restored.joined(separator: ", "))")

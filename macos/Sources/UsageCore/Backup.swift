@@ -32,8 +32,9 @@ public enum Backup {
     }
     public static let keepSnapshots = 14
 
-    /// Files copied from the app's data folder (each optional).
-    public static let dataFiles = ["history.jsonl", "efficiency.jsonl", "endpoints.json"]
+    /// Files copied from the app's data folder (each optional). Never endpoints.json: a backup
+    /// folder in a synced drive must not be able to change the app's config.
+    public static let dataFiles = ["history.jsonl", "efficiency.jsonl"]
     public static let queueFile = "scheduled.json"
     public static let settingsFile = "settings.json"
     public static let manifestFile = "manifest.json"
@@ -127,12 +128,14 @@ public enum Backup {
     /// after time has passed); existing entries are kept as they are.
     public static func mergeQueue(local: [ScheduledMessage], backup: [ScheduledMessage]) -> [ScheduledMessage] {
         let have = Set(local.map(\.id))
+        // Whatever state the backup says, a restored job is cancelled and unsigned: a backup folder
+        // in a synced drive must not be able to queue (or re-run) anything.
         let restored = backup.filter { !have.contains($0.id) }.map { j -> ScheduledMessage in
             var j = j
-            if j.state.isActive {
-                j.state = .cancelled
-                j.detail = "Restored from a backup and not sent. Re-queue it if you still need it."
-            }
+            j.state = .cancelled
+            j.detail = "Restored from a backup and not sent. Re-queue it if you still need it."
+            j.mac = nil
+            if j.code != nil { j.code!.permissionMode = CodeCommand.safePermissionMode(j.code!.permissionMode) }
             return j
         }
         return local + restored

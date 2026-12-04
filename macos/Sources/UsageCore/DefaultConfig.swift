@@ -1,12 +1,11 @@
 // The compiled-in endpoint + estimation config. Values and their provenance are documented in
 // RESEARCH.md (they are ported from lugia19/Claude-Usage-Extension @ d1ede81). Copy this JSON to
-// ~/Library/Application Support/ClaudeUsageBar/endpoints.json to override it without rebuilding.
+// ~/Library/Application Support/ClaudeUsageBar/endpoints.json to override constants and /api/ paths
+// without rebuilding. Hosts, cookies and credentials are fixed in `Pinned` (Config.swift).
 enum DefaultConfig {
     static let json = #"""
 {
   "configVersion": 1,
-  "baseURL": "https://claude.ai",
-  "allowedHosts": ["claude.ai", "api.anthropic.com"],
   "endpoints": {
     "usage": "/api/organizations/{org}/usage",
     "credits": "/api/organizations/{org}/prepaid/credits",
@@ -15,12 +14,8 @@ enum DefaultConfig {
     "organizations": "/api/organizations",
     "conversationList": "/api/organizations/{org}/chat_conversations?limit={limit}",
     "conversationTree": "/api/organizations/{org}/chat_conversations/{conv}?tree=true&rendering_mode=messages&render_all_tools=true",
-    "projectStats": "/api/organizations/{org}/projects/{project}/kb/stats",
-    "login": "/login",
-    "anthropicCountTokens": "https://api.anthropic.com/v1/messages/count_tokens"
+    "projectStats": "/api/organizations/{org}/projects/{project}/kb/stats"
   },
-  "cookies": { "session": "sessionKey", "org": "lastActiveOrg", "domain": "claude.ai" },
-  "webTransportOriginPath": "/robots.txt",
   "tokens": {
     "systemPrompt": { "behavior": 28600, "tools": 58500, "skills": 5500, "trailing": 2300 },
     "preferencesSection": 2000,

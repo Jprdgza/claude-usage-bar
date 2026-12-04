@@ -38,8 +38,16 @@ Background research on the extension (endpoints, response shapes, token and cach
 
 ### Download
 
-1. Get `ClaudeUsage-<version>.zip` from the [latest release](../../releases/latest) (Apple Silicon and Intel, macOS 14+).
-2. Unzip it and move **ClaudeUsageBar.app** to Applications.
+1. Get `ClaudeUsage-<version>.zip` and `SHA256SUMS` from the [latest release](../../releases/latest)
+   (Apple Silicon and Intel, macOS 14+). Check the download before opening it, in the folder you saved
+   both to:
+   ```bash
+   shasum -a 256 -c SHA256SUMS
+   ```
+   It should print `ClaudeUsage-<version>.zip: OK`.
+2. Unzip it and move **ClaudeUsageBar.app** to `/Applications` (not `~/Applications`: only an
+   administrator can change files in `/Applications`, so another program running as you can't swap
+   the app that holds your claude.ai session).
 3. **First launch:** the app isn't notarized (that needs a paid Apple developer account), so macOS
    blocks it the first time. Open it once, then go to **System Settings → Privacy & Security**, scroll
    down to "ClaudeUsageBar was blocked", and click **Open Anyway**. Or in Terminal:
@@ -55,9 +63,15 @@ Requires macOS 14+ and Xcode (or the Swift 6 toolchain).
 ```bash
 cd macos
 swift test                      # unit tests
-scripts/bundle.sh --install     # builds, ad-hoc signs, copies to ~/Applications/ClaudeUsageBar.app
+scripts/bundle.sh --install     # builds, signs (hardened runtime), copies to ~/Applications/ClaudeUsageBar.app
 open ~/Applications/ClaudeUsageBar.app
 ```
+
+`bundle.sh` signs with the hardened runtime and no entitlement exceptions. Set `SIGN_IDENTITY` to a
+code-signing identity from `security find-identity -v -p codesigning` to sign with a stable identity;
+without it the app is signed ad hoc and the script prints a warning. `--install` is for development
+builds; for daily use, copy `build/ClaudeUsageBar.app` to `/Applications`. At launch the app checks its
+own signature and won't read the saved session or API key if it doesn't verify.
 
 On first launch a login window opens on claude.ai. Sign in as usual. Once claude.ai sets its
 `sessionKey` cookie, the window closes and a dot plus a percentage appear in the menu bar.
@@ -68,8 +82,9 @@ On first launch a login window opens on claude.ai. Sign in as usual. Once claude
   from the popover's Quit button.
 - **Notifications:** allow them when macOS asks. If you dismissed the prompt, Settings shows
   "macOS is blocking notifications" with a button to fix it.
-- **Keychain prompt after a rebuild:** the app is ad-hoc signed, so each rebuild has a new signature.
-  macOS may ask once whether to allow access to the saved session. Choose *Always Allow*.
+- **Keychain prompt after a rebuild:** an ad-hoc signed build has a new signature each time, so macOS
+  asks whether to allow access to the saved session. Only allow it if you just rebuilt the app yourself;
+  if you didn't, click Deny. Signing with a stable `SIGN_IDENTITY` avoids the prompt.
 
 ## Uninstall / back to stock
 
@@ -141,7 +156,9 @@ of each window comes from claude.ai's weekly product split. Kept about a year in
 
 **Scheduled messages** (popover → Schedule): queue a message for **Claude Code** to run when the 5-hour
 or weekly limit resets, or at a time you pick. Pick the project and chat (your most recent chat there is
-preselected) or a new chat. It runs with the same permission mode that chat already uses. Where the run
+preselected) or a new chat. The form shows the permission mode the run will use and lets you change it:
+it starts as that chat's mode (a new chat starts with Accept edits), and `bypassPermissions` is never
+offered or used, even if the chat or the queue file says so. Where the run
 shows (Settings → Scheduled messages):
 - **In the Claude app** (default): it runs in the background (Schedule → **Watch** follows it live),
   then opens the session in the Claude desktop app with everything it did. It always goes into the
@@ -234,8 +251,11 @@ Anything approximate is marked with `*` or "approx", and the reason is in the to
 
 ## Security and privacy
 
-- **Your claude.ai session cookie (`sessionKey`)** is stored only in the macOS Keychain (this device
-  only, available after first unlock). The app's WebKit storage is ephemeral, so nothing else
+- **Your claude.ai session cookie (`sessionKey`)** is stored only in the macOS Keychain. A build
+  signed with an Apple Team ID uses the data protection keychain (this device only, available after
+  first unlock). A self-signed or ad-hoc build uses the login (file) keychain, where items can sync or
+  be copied with the keychain file, and access is controlled by the item's app list (which is why
+  macOS asks again after a rebuild). The app's WebKit storage is ephemeral, so nothing else
   persists the session. Anyone who can read your Keychain item, or any process running as you that
   macOS lets read it, could act as your claude.ai account. That's the same tradeoff as any app that
   stays logged in. **Log out** in Settings deletes it.
@@ -253,9 +273,13 @@ Anything approximate is marked with `*` or "approx", and the reason is in the to
   claude.ai requests.
 - **Scheduled messages**, including their text, are kept in
   `~/Library/Application Support/ClaudeUsageBar/scheduled.json` (readable only by you) until you
-  remove them. The app itself never writes to claude.ai.
+  remove them. Each job is signed (HMAC-SHA256, key in the Keychain): a job whose signature doesn't
+  match is dropped, and a job without one (restored from a backup, or queued by an older version)
+  runs only after you confirm what it will do.
+  The app itself never writes to claude.ai.
 - **Claude Code scheduling** runs your own `claude` CLI as you, in the project folder, with the
-  permission mode you picked. It never uses `bypassPermissions`.
+  permission mode you picked. It never uses `bypassPermissions`: any other mode is replaced with
+  `acceptEdits` when the job is created and again when the command is built.
 - **Lid mode** is the one system-level change: the sudoers rule above, installed only when you click
   Set up… and enter your password. `pmset -g | grep SleepDisabled` shows whether sleep is currently disabled.
 - **Keep-awake** uses a standard macOS power assertion ("prevent idle sleep"). `pmset -g assertions`
@@ -268,7 +292,10 @@ Anything approximate is marked with `*` or "approx", and the reason is in the to
 - **The global shortcut** uses `RegisterEventHotKey`, which receives only ⌥⌘U, not other keystrokes,
   and needs no Accessibility permission.
 - **The debug log** (in-app, and `~/Library/Application Support/ClaudeUsageBar/debug.log`) contains
-  status lines only: no cookies, keys, or message text.
+  status lines only: no cookies or keys, and nothing written by you or Claude. Scheduled messages
+  appear by job id, project name and length; chat and session titles, replies, Claude Code output
+  and claude.ai error bodies are left out. Notifications about scheduled messages are generic unless
+  you turn on Settings → Scheduled messages → "Show the chat name and reply in notifications".
 - **About the abandoned CDP approach:** if Claude Desktop ever allowed remote debugging, any local
   process could connect to that port and fully control your logged-in Claude session. That was the
   tradeoff of the overlay design. This app doesn't use it.
@@ -279,10 +306,14 @@ Anything approximate is marked with `*` or "approx", and the reason is in the to
 
 claude.ai's endpoints and response shapes are undocumented and change often.
 
-- **One config file holds every endpoint path, cookie name, window label and estimation constant.**
+- **One config file holds every `/api/` path, window label and estimation constant.**
   The built-in copy is written to `~/Library/Application Support/ClaudeUsageBar/endpoints.default.json`
   on every launch. To change something without rebuilding, copy it to `endpoints.json` in the same
-  folder, edit it, and restart. If the override doesn't parse, it's ignored and the debug log says why.
+  folder, edit it, and restart. Hosts (`claude.ai`, `api.anthropic.com`), cookie names and where the
+  API key goes are compiled in: the file can't change them, and an endpoint that isn't a relative
+  `/api/...` path makes the app ignore the whole file. If the override doesn't parse or is rejected,
+  the debug log says why; while one is in use, Settings → Debug shows its SHA-256. Backups never
+  include it.
 - **Decoding is defensive.** Every response is read as dynamic JSON with optional accessors, so a
   missing, renamed or extra field can't crash a decode. Unknown usage windows are shown, not dropped.
   An empty `/usage` on a paid plan is reported as "usage data unavailable", not as zero.

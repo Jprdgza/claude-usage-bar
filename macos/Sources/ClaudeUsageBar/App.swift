@@ -16,11 +16,13 @@ struct ClaudeUsageBarApp: App {
             ScreenshotRenderer.run(into: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
             exit(0)
         }
-        // One menu-bar item only: if a copy is already running (another login item, a second
-        // launch, a dev build), quit this one and let that one show Settings.
-        let me = ProcessInfo.processInfo.processIdentifier
+        // One menu-bar item only: if this same app (same bundle id and path) is already running
+        // (another login item, a second launch), quit this one and let that one show Settings.
+        let me = SingleInstance.Process(pid: ProcessInfo.processInfo.processIdentifier, bundleIdentifier: Bundle.main.bundleIdentifier,
+                                        bundlePath: Bundle.main.bundlePath, executablePath: Bundle.main.executablePath)
         if let other = NSWorkspace.shared.runningApplications.first(where: {
-            $0.processIdentifier != me && $0.executableURL?.lastPathComponent == "ClaudeUsageBar"
+            SingleInstance.isDuplicate(.init(pid: $0.processIdentifier, bundleIdentifier: $0.bundleIdentifier,
+                                             bundlePath: $0.bundleURL?.path, executablePath: $0.executableURL?.path), of: me)
         }) {
             other.activate()
             exit(0)
@@ -209,11 +211,11 @@ struct LoginWebView: NSViewRepresentable {
             guard !done else { return }
             let cookies = await model.web.cookies()
             guard !done else { return } // several cookie changes can be in flight at once
-            let domain = model.config.cookies.domain
+            let domain = Pinned.cookieDomain
             let onDomain = cookies.filter { $0.domain == domain || $0.domain.hasSuffix("." + domain) }
-            guard let session = onDomain.first(where: { $0.name == model.config.cookies.session })?.value, !session.isEmpty else { return }
+            guard let session = onDomain.first(where: { $0.name == Pinned.sessionCookie })?.value, !session.isEmpty else { return }
             done = true
-            let org = onDomain.first(where: { $0.name == model.config.cookies.org })?.value
+            let org = onDomain.first(where: { $0.name == Pinned.orgCookie })?.value
             model.web.dataStore.httpCookieStore.remove(self)
             popups.forEach { $0.close() }; popups = []
             model.loginCompleted(sessionKey: session, orgId: org)

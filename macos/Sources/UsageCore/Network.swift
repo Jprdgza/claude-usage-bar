@@ -19,6 +19,7 @@ public protocol HTTPTransport: Sendable {
 
 public enum ClaudeAPIError: Error, CustomStringConvertible, Equatable {
     case hostNotAllowed(String)
+    case redirectBlocked(String)
     case badURL(String)
     case unauthorized(Int)
     case html(status: Int)
@@ -28,6 +29,7 @@ public enum ClaudeAPIError: Error, CustomStringConvertible, Equatable {
     public var description: String {
         switch self {
         case .hostNotAllowed(let h): return "Blocked request to \(h) (only claude.ai and api.anthropic.com are allowed)"
+        case .redirectBlocked(let h): return "Blocked a redirect to \(h) (only https claude.ai and api.anthropic.com are allowed)"
         case .badURL(let u): return "Bad URL: \(u)"
         case .unauthorized(let s): return "Not logged in (HTTP \(s))"
         case .html(let s): return "Got an HTML page instead of JSON (HTTP \(s)) – Cloudflare check, maintenance page or login redirect"
@@ -39,16 +41,41 @@ public enum ClaudeAPIError: Error, CustomStringConvertible, Equatable {
     public var isAuthFailure: Bool { if case .unauthorized = self { return true }; return false }
 }
 
-/// Every outbound request passes through here. The allowlist comes from config and is the
-/// enforcement point for "the only network calls allowed are claude.ai and api.anthropic.com".
+/// Every outbound request passes through here. The allowlist is compiled in (`Pinned`), never read
+/// from config, and is the enforcement point for "the only network calls allowed are claude.ai and
+/// api.anthropic.com".
 public struct NetworkPolicy: Sendable {
-    public var allowedHosts: Set<String>
-    public init(allowedHosts: [String]) { self.allowedHosts = Set(allowedHosts.map { $0.lowercased() }) }
+    public let allowedHosts: Set<String> = Set(Pinned.allowedHosts)
+    public init() {}
+    public static let pinned = NetworkPolicy()
 
     public func check(_ url: URL) throws {
         guard url.scheme == "https", let host = url.host?.lowercased(), allowedHosts.contains(host) else {
             throw ClaudeAPIError.hostNotAllowed(url.host ?? url.absoluteString)
         }
+    }
+}
+
+/// Redirects are checked like any other request: the new URL must pass `NetworkPolicy.pinned`
+/// (https, claude.ai or api.anthropic.com), or the redirect isn't followed. Credentials set by hand
+/// (`Cookie`, `x-api-key`) never follow a redirect to a different host.
+public final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    public static let shared = RedirectGuard()
+    public static let credentialHeaders = ["Cookie", "x-api-key", "Authorization"]
+
+    /// The request to follow, or nil to stop at the redirect.
+    public static func follow(from original: URL?, to new: URLRequest) -> URLRequest? {
+        guard let url = new.url, (try? NetworkPolicy.pinned.check(url)) != nil else { return nil }
+        var r = new
+        if original?.host?.lowercased() != url.host?.lowercased() {
+            for h in credentialHeaders { r.setValue(nil, forHTTPHeaderField: h) }
+        }
+        return r
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(Self.follow(from: task.currentRequest?.url ?? task.originalRequest?.url, to: request))
     }
 }
 
@@ -60,12 +87,20 @@ public struct URLSessionTransport: HTTPTransport {
         cfg.httpShouldSetCookies = false
         cfg.urlCache = nil
         cfg.timeoutIntervalForRequest = 30
-        session = URLSession(configuration: cfg)
+        self.init(configuration: cfg)
+    }
+
+    init(configuration: URLSessionConfiguration) {
+        session = URLSession(configuration: configuration, delegate: RedirectGuard.shared, delegateQueue: nil)
     }
 
     public func send(_ request: URLRequest) async throws -> HTTPResponse {
         let (data, response) = try await session.data(for: request)
         let http = response as? HTTPURLResponse
+        // A redirect RedirectGuard refused comes back as the 3xx itself.
+        if let http, (300..<400).contains(http.statusCode) {
+            throw ClaudeAPIError.redirectBlocked(http.value(forHTTPHeaderField: "Location").flatMap { URL(string: $0)?.host } ?? "another host")
+        }
         return HTTPResponse(status: http?.statusCode ?? 0, body: data,
                             contentType: http?.value(forHTTPHeaderField: "Content-Type"))
     }
@@ -80,7 +115,7 @@ public final class ClaudeClient: @unchecked Sendable {
 
     public init(config: AppConfig, transport: HTTPTransport, sessionKey: String) {
         self.config = config; self.transport = transport; self.sessionKey = sessionKey
-        policy = NetworkPolicy(allowedHosts: config.allowedHosts)
+        policy = .pinned
     }
 
     public func request(_ template: String, _ params: [String: String] = [:]) throws -> URLRequest {
@@ -89,7 +124,7 @@ public final class ClaudeClient: @unchecked Sendable {
         var r = URLRequest(url: url)
         r.httpMethod = "GET"
         r.setValue("application/json", forHTTPHeaderField: "Accept")
-        r.setValue("\(config.cookies.session)=\(sessionKey)", forHTTPHeaderField: "Cookie")
+        r.setValue("\(Pinned.sessionCookie)=\(sessionKey)", forHTTPHeaderField: "Cookie")
         return r
     }
 
@@ -153,7 +188,7 @@ public final class AnthropicTokenCounter: TokenCounting, @unchecked Sendable {
     public init(apiKey: String, transport: HTTPTransport, config: AppConfig, onError: @escaping @Sendable (String) -> Void = { _ in }) {
         self.apiKey = apiKey; self.transport = transport; self.config = config; self.onError = onError
         fallback = LocalTokenEstimator(multiplier: config.tokens.localEstimatorMultiplier)
-        policy = NetworkPolicy(allowedHosts: config.allowedHosts)
+        policy = .pinned
     }
 
     public func countText(_ text: String) async -> TokenCount {
@@ -186,7 +221,7 @@ public final class AnthropicTokenCounter: TokenCounting, @unchecked Sendable {
     }
 
     func call(messages: [[String: Any]]) async throws -> Int {
-        guard let url = URL(string: config.endpoints.anthropicCountTokens) else { throw ClaudeAPIError.badURL("count_tokens") }
+        guard let url = URL(string: Pinned.countTokensURL) else { throw ClaudeAPIError.badURL("count_tokens") }
         try policy.check(url)
         var r = URLRequest(url: url)
         r.httpMethod = "POST"

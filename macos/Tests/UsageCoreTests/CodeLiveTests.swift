@@ -121,7 +121,7 @@ final class CodeLiveTests: XCTestCase {
         let other = CodeSession(id: "b", title: "B", lastActive: Date(), permissionMode: "dontAsk")
         let project = CodeProject(path: "/p", name: "p", sessions: [other, chat], lastActive: Date())
         XCTAssertEqual(CodeCommand.permissionMode(for: chat, in: project), "auto", "the chat's own mode")
-        XCTAssertEqual(CodeCommand.permissionMode(for: nil, in: project), "dontAsk", "new chat: the project's latest chat's mode")
+        XCTAssertEqual(CodeCommand.permissionMode(for: nil, in: project), "acceptEdits", "new chat: acceptEdits, not another chat's mode (F2)")
         XCTAssertEqual(CodeCommand.permissionMode(for: nil, in: nil), "acceptEdits")
     }
 
@@ -182,8 +182,9 @@ final class CodeLiveTests: XCTestCase {
             let dir = "\(home)/Library/Application Support/Claude/claude-code/\(v)/\(b)/claude.app/Contents/MacOS"
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: dir + "/claude", contents: Data(), attributes: [.posixPermissions: 0o755])
+            try (["CFBundleShortVersionString": v] as NSDictionary).write(to: URL(fileURLWithPath: dir + "/../Info.plist"))
         }
-        let found = try XCTUnwrap(CodeCommand.appBundledClaude(home: home))
+        let found = try XCTUnwrap(CodeCommand.appBundledClaude(home: home, verify: { _ in true }))
         XCTAssertEqual(found.version, [2, 1, 325])
         XCTAssertTrue(found.path.contains("/2.1.325/bbb/"))
     }

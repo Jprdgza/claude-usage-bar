@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import IOKit.pwr_mgt
 import UsageCore
@@ -17,9 +18,19 @@ import UsageCore
     private var loop: Task<Void, Never>?
     private var running: Set<UUID> = []
     private let file = AppPaths.support.appendingPathComponent("scheduled.json")
+    /// Signs scheduled.json (Keychain). nil in demo mode or if the Keychain can't be used: then
+    /// nothing runs without the user confirming it.
+    private var key: SymmetricKey?
+    /// Jobs this app created, loaded with a valid signature, or the user confirmed. Only these run
+    /// on their own, and only these are signed when saved.
+    private var trusted: Set<UUID> = []
+    /// A job the user asked to send that isn't signed: shown in a confirmation sheet first.
+    @Published var confirming: ScheduledMessage?
 
     init(demo: Bool = false) {
         if demo { return }   // demo mode: no file, no loop
+        key = Keychain.queueKey()
+        if key == nil { log.add("Scheduled messages: couldn't get the queue signing key from the Keychain; queued jobs need your confirmation to run") }
         load()
         // Anything interrupted mid-send by a quit/crash: the message may or may not have gone out.
         for i in jobs.indices where jobs[i].state == .sending || jobs[i].state == .waitingForReply {
@@ -50,16 +61,18 @@ import UsageCore
 
     func add(_ job: ScheduledMessage) {
         var j = job
+        if j.code != nil { j.code!.permissionMode = CodeCommand.safePermissionMode(j.code!.permissionMode) }
+        trusted.insert(j.id)
         if let w = model?.usage?.windows { j.resolve(windows: w, delay: delay) }
         jobs.append(j)
-        log.add("Scheduled a message for \(j.conversationName) – \(describe(j))")
+        log.add("Scheduled \(LogFormat.job(j)) – \(describe(j))")
         save(); updateAwake()
     }
 
     func cancel(_ id: UUID) {
         guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state == .waiting else { return }
         jobs[i].state = .cancelled; jobs[i].finishedAt = Date()
-        log.add("Cancelled scheduled message for \(jobs[i].conversationName)")
+        log.add("Cancelled \(LogFormat.job(jobs[i]))")
         save(); updateAwake()
     }
 
@@ -72,8 +85,27 @@ import UsageCore
     func clearFinished() { jobs.removeAll { !$0.state.isActive }; save() }
 
     /// Sends a waiting job right away (also how to test the whole flow).
+    /// A job that isn't signed by this app (restored, edited on disk, from an older version) is shown
+    /// in a confirmation sheet first.
     func sendNow(_ id: UUID) {
-        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state == .waiting || jobs[i].state == .failed else { return }
+        guard let j = job(id), j.state == .waiting || j.state == .failed else { return }
+        guard trusted.contains(id) else { confirming = j; return }
+        sendTrusted(id)
+    }
+
+    /// The user confirmed an unsigned job in the sheet: sign it and send it.
+    func confirmAndSend(_ id: UUID) {
+        confirming = nil
+        guard let j = job(id), j.state == .waiting || j.state == .failed else { return }
+        trusted.insert(id)
+        log.add("Scheduled message \(id.uuidString.prefix(8)): confirmed by you, now signed")
+        sendTrusted(id)
+    }
+
+    func needsConfirmation(_ id: UUID) -> Bool { !trusted.contains(id) }
+
+    private func sendTrusted(_ id: UUID) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         jobs[i].state = .waiting; jobs[i].fireAt = Date(); jobs[i].detail = nil
         jobs[i].attempts = 0   // a manual send gets a fresh retry budget
         save(); tick()
@@ -131,7 +163,7 @@ import UsageCore
 
     private func tick() {
         let now = Date()
-        for j in jobs where j.isDue(now: now) && !running.contains(j.id) {
+        for j in jobs where j.isDue(now: now) && !running.contains(j.id) && trusted.contains(j.id) {
             running.insert(j.id)
             Task { await run(j.id); running.remove(j.id) }
         }
@@ -235,14 +267,15 @@ import UsageCore
                 let opened = await openSession(sessionId, in: target.projectPath)
                 update(id) { $0.detail = ($0.detail ?? "Finished.") + (opened ? " Opened in the Claude app." : " Couldn't open it in the Claude app; use Open in Claude.") }
             }
-            model.notifier.post(id: "sched-\(id)", title: "Claude Code finished in \(target.projectName)",
-                                body: preview.isEmpty ? "Your scheduled message was run." : preview)
+            notify(id, .finished, preview: preview)
             model.refreshNow()
             return
         }
         let why = result?.text.prefix(300).description
             ?? (status == -1 ? "Timed out after \(Int(timeout / 3600)) hours." : "claude exited with code \(status). \(err.suffix(300))")
-        fail(id, "Claude Code: \(why)")
+        let logged = result.map { "error result \(LogFormat.redact($0.text))" }
+            ?? (status == -1 ? "timed out" : "exit code \(status), stderr \(LogFormat.redact(err))")
+        fail(id, "Claude Code: \(why)", log: "Claude Code: \(logged)")
     }
 
     /// The usual install locations first; otherwise ask the user's login shell (npm/nvm installs live
@@ -448,9 +481,7 @@ import UsageCore
                 }
                 if await Self.desktopHolds(sessionId) { update(id) { $0.detail = ($0.detail ?? "") + " " + Self.reopenHint } }
                 log.add("Scheduled message: Claude Code finished in \(target.projectName) (Terminal)")
-                let preview = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
-                model?.notifier.post(id: "sched-\(id)", title: "Claude Code finished in \(target.projectName)",
-                                     body: preview.isEmpty ? "Your scheduled message was run." : preview)
+                notify(id, .finished, preview: text)
                 model?.refreshNow()
                 return
             case .limited(let resetsAt, _):
@@ -504,7 +535,7 @@ import UsageCore
                                                        stdin: "", cwd: folder, timeout: 30)
         let text = out + err
         let ok = status == 0 && text.contains("Opening session")
-        log.add(ok ? "Opened the session in the Claude app" : "Couldn't open the session in the Claude app: \(text.suffix(200))")
+        log.add(ok ? "Opened the session in the Claude app" : "Couldn't open the session in the Claude app (exit \(status), output \(LogFormat.redact(text)))")
         return ok
     }
 
@@ -516,11 +547,19 @@ import UsageCore
         return CodeCommand.desktopHolds(sessionId: sid, commands: out.split(separator: "\n").map(String.init))
     }
 
-    func fail(_ id: UUID, _ why: String) {
+    /// Marks a job failed. `why` is shown on the job (and in an opted-in notification); `log` is what
+    /// the debug log gets instead when `why` contains outside text (output, errors from claude.ai).
+    func fail(_ id: UUID, _ why: String, log logged: String? = nil) {
         update(id) { $0.state = .failed; $0.finishedAt = Date(); $0.detail = why }
-        log.add("Scheduled message failed: \(why)")
-        if let j = job(id) { model?.notifier.post(id: "sched-\(id)", title: "Scheduled message not sent", body: "\(j.conversationName): \(why)") }
+        if let j = job(id) { log.add("Scheduled \(LogFormat.job(j)) failed: \(logged ?? why)") }
+        notify(id, .failed, preview: why)
         updateAwake()
+    }
+
+    func notify(_ id: UUID, _ outcome: LogFormat.Outcome, preview: String?) {
+        guard let j = job(id), let model else { return }
+        let n = LogFormat.notification(j, outcome, preview: preview, showPreview: model.settings.notificationPreviews)
+        model.notifier.post(id: "sched-\(id)", title: n.title, body: n.body)
     }
 
     // MARK: Persistence
@@ -528,12 +567,24 @@ import UsageCore
     private func load() {
         guard let data = try? Data(contentsOf: file) else { return }
         let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
-        jobs = (try? d.decode([ScheduledMessage].self, from: data)) ?? []
+        let checked = QueueIntegrity.check((try? d.decode([ScheduledMessage].self, from: data)) ?? [], key: key)
+        jobs = checked.jobs
+        trusted = checked.trusted
+        for (id, reason) in checked.dropped {
+            log.add("Scheduled messages: dropped job \(id.uuidString.prefix(8)) from scheduled.json: \(reason)")
+        }
+        let unsigned = jobs.filter { $0.state.isActive && !trusted.contains($0.id) }.count
+        if unsigned > 0 { log.add("Scheduled messages: \(unsigned) queued job(s) aren't signed by this app and won't run until you confirm them (Send now)") }
     }
 
     private func save() {
         let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = [.prettyPrinted]
-        guard let data = try? e.encode(jobs) else { return }
+        let out = jobs.map { j -> ScheduledMessage in
+            var j = j
+            if trusted.contains(j.id), let key { j = QueueIntegrity.signed(j, key: key) } else { j.mac = nil }
+            return j
+        }
+        guard let data = try? e.encode(out) else { return }
         try? data.write(to: file, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }

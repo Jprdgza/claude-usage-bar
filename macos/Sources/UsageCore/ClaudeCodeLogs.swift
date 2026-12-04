@@ -272,6 +272,14 @@ public enum CodeSessionCatalog {
 
     public typealias TailInfo = (title: String?, cwd: String?, permissionMode: String?, model: String?, contextTokens: Int?)
 
+    /// The mode a log line records, only for a top-level main-thread user entry.
+    static func userPermissionMode(_ line: String) -> String? {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              o["type"] as? String == "user", (o["isSidechain"] as? Bool) != true,
+              let m = o["permissionMode"] as? String, CodeCommand.permissionModes.contains(m) else { return nil }
+        return m
+    }
+
     public static func parseTail(_ text: String) -> TailInfo {
         var title: String?, prompt: String?, cwd: String?, mode: String?, model: String?, context: Int?
         var usageDone = false
@@ -286,11 +294,10 @@ public enum CodeSessionCatalog {
                 let total = [u["input_tokens"], u["cache_creation_input_tokens"], u["cache_read_input_tokens"]].compactMap(\.int).reduce(0, +)
                 model = m; context = total > 0 ? total : nil; usageDone = true
             }
-            // Each user message records the mode it was sent with: "permissionMode":"auto".
-            if mode == nil, let r = line.range(of: "\"permissionMode\":\"") {
-                let rest = line[r.upperBound...]
-                if let end = rest.firstIndex(of: "\""), case let m = String(rest[..<end]), CodeCommand.permissionModes.contains(m) { mode = m }
-            }
+            // Each user message records the mode it was sent with as a top-level "permissionMode".
+            // Only that field counts: a tool call's input (which a model can write) may contain the
+            // same key further down.
+            if mode == nil, line.contains("\"permissionMode\""), let m = Self.userPermissionMode(String(line)) { mode = m }
             if title == nil, line.contains("\"custom-title\""),
                let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let t = o["customTitle"] as? String, !t.isEmpty { title = t }
             if prompt == nil, line.contains("\"last-prompt\""),

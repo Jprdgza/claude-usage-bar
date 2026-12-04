@@ -190,7 +190,7 @@ final class UsageDecodingTests: XCTestCase {
     }
 
     func testNetworkPolicy() throws {
-        let p = NetworkPolicy(allowedHosts: config.allowedHosts)
+        let p = NetworkPolicy.pinned
         XCTAssertNoThrow(try p.check(URL(string: "https://claude.ai/api/x")!))
         XCTAssertNoThrow(try p.check(URL(string: "https://api.anthropic.com/v1/messages/count_tokens")!))
         XCTAssertThrowsError(try p.check(URL(string: "https://firebaseio.com/x")!))

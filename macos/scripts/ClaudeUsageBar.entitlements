@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened runtime with no exceptions: no allow-dyld-environment-variables, no
+     disable-library-validation, no allow-jit / unsigned-executable-memory. The only entry lets the
+     app ask macOS for an administrator password (Lid mode's one-time setup uses AppleScript's
+     "do shell script ... with administrator privileges"); it doesn't loosen code loading. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.automation.apple-events</key><true/>
+</dict>
+</plist>
