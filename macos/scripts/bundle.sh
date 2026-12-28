@@ -53,7 +53,9 @@ echo "Built $(pwd)/$APP"
 if [[ $ZIP -eq 1 ]]; then
   ZIPFILE="build/ClaudeUsage-${VERSION}.zip"
   rm -f "$ZIPFILE"
-  ditto -c -k --keepParent "$APP" "$ZIPFILE"   # ditto keeps the signature and bundle metadata intact
+  # No extended attributes: they'd become "._" files that Terminal's `unzip` leaves inside the app,
+  # which breaks its signature (the app then won't read the Keychain).
+  ditto -c -k --norsrc --noextattr --keepParent "$APP" "$ZIPFILE"
   echo "Zipped $(pwd)/$ZIPFILE ($(lipo -archs "$APP/Contents/MacOS/ClaudeUsageBar"))"
 fi
 
