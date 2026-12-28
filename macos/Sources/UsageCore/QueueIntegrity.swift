@@ -83,6 +83,12 @@ public enum QueueIntegrity {
         return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
     }
 
+    /// Whether the queue should keep the Mac awake: a job this app signed is running, or waiting with
+    /// a known time. An unsigned job can't run on its own, so it never counts.
+    public static func keepsAwake(_ jobs: [ScheduledMessage], trusted: Set<UUID>) -> Bool {
+        jobs.contains { $0.state.isActive && trusted.contains($0.id) && ($0.fireAt != nil || $0.state != .waiting) }
+    }
+
     /// A new random 256-bit key.
     public static func newKey() -> SymmetricKey { SymmetricKey(size: .bits256) }
 }

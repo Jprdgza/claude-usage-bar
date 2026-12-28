@@ -188,6 +188,19 @@ final class QueueIntegrityTests: XCTestCase {
         XCTAssertTrue(QueueIntegrity.check([QueueIntegrity.signed(codeJob(), key: key)], key: nil, isDirectory: dirs).jobs.isEmpty)
     }
 
+    func testOnlySignedActiveJobsKeepTheMacAwake() {
+        var j = codeJob()
+        j.fireAt = Date().addingTimeInterval(3600)
+        XCTAssertFalse(QueueIntegrity.keepsAwake([j], trusted: []))
+        XCTAssertTrue(QueueIntegrity.keepsAwake([j], trusted: [j.id]))
+        j.fireAt = nil   // reset time not known yet
+        XCTAssertFalse(QueueIntegrity.keepsAwake([j], trusted: [j.id]))
+        j.state = .sending
+        XCTAssertTrue(QueueIntegrity.keepsAwake([j], trusted: [j.id]))
+        j.state = .cancelled
+        XCTAssertFalse(QueueIntegrity.keepsAwake([j], trusted: [j.id]))
+    }
+
     func testNonUUIDChatIdAndMissingFolderAreDropped() {
         var chat = ScheduledMessage(conversationId: "../../evil", conversationName: "x", text: "hi", trigger: .at(Date()))
         chat = QueueIntegrity.signed(chat, key: key)

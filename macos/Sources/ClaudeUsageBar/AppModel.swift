@@ -88,7 +88,7 @@ import UsageCore
     // MARK: Lifecycle
 
     private func start() async {
-        log.add("Config v\(config.configVersion) loaded\(FileManager.default.fileExists(atPath: AppPaths.configOverride.path) ? " (user override)" : "")")
+        log.add("Config v\(config.configVersion) loaded\(configOverrideSHA256 != nil ? " (user override)" : "")")
         if let key = Keychain.get(.sessionKey) {
             sessionKey = key
             await web.setSessionCookie(key)

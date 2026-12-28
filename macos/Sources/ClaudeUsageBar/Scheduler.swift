@@ -138,7 +138,8 @@ import UsageCore
     /// sleep). Closing the lid on battery still sleeps the Mac; a job that was due then is sent on wake.
     func updateAwake() {
         // Only jobs with a known time (or already running): a reset time that's never known must not hold the Mac awake forever.
-        let want = active.contains { $0.fireAt != nil || $0.state != .waiting } && (model?.settings.keepAwakeForScheduled ?? true)
+        // Nor may an unsigned job, which won't run until it's confirmed.
+        let want = QueueIntegrity.keepsAwake(jobs, trusted: trusted) && (model?.settings.keepAwakeForScheduled ?? true)
         if want, assertion == 0 {
             let reason = "Claude Usage is waiting to send a scheduled message" as CFString
             if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
